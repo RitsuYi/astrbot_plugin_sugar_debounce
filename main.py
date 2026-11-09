@@ -59,28 +59,89 @@ class SugarDebouncePlugin(Star):
         self._arrival_sequence = 0
         self._media_dir = self._resolve_media_dir()
         self._last_cleanup = 0.0
+        self._follow_up_patch: tuple[Any, Any] | None = None
+        self._install_follow_up_bypass()
+
+    def _install_follow_up_bypass(self) -> None:
+        """让核心的 follow-up 捕获在有活跃防抖 burst 时让路。
+
+        核心在 agent_sub_stages/internal.py:203 先 try_capture_follow_up(event)，
+        到 :226 才调 on_waiting_llm_request —— 本插件挂在后者，天然慢一步。
+        上一轮还在跑的时候，用户连发的新消息先被核心收成 follow-up 独立回合，
+        防抖连看都看不到（日志表现是一串 Captured follow-up message、一条
+        「合并」都不打、回复一条条各回各的）。
+
+        核心只认 runner_event 上的 agent_stop_requested 才肯让路，而那个标记
+        又要防抖先捕获到消息才打 —— 鸡生蛋。所以这里直接包住 internal 模块里的
+        函数引用：防抖还攥着这条会话、且确实还有在途任务时返回 None，其余情况
+        原样转调。核心没暴露这个扩展点，这是唯一能跑赢它的位置。
+        导入失败（版本不符）就静默退回原行为，不影响插件其它功能。
+        """
+        try:
+            from astrbot.core.pipeline.process_stage.method.agent_sub_stages import (
+                internal as _internal,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"[{PLUGIN_ID}] 找不到 follow-up 捕获点，跳过让路补丁：{exc}")
+            return
+        original = getattr(_internal, "try_capture_follow_up", None)
+        if original is None or getattr(original, "_sugar_debounce_bypass", False):
+            return
+        plugin = self
+
+        def wrapped(event, _original=original):
+            try:
+                key = plugin._conversation_key(event)
+                burst = plugin._bursts.get(key) if key else None
+                if burst is not None:
+                    task = burst.pipeline_task
+                    # 只拦「确实还有在途任务」的会话：已经跑完的 burst 不该挡住 follow-up
+                    if task is None or not task.done():
+                        return None
+            except Exception:  # noqa: BLE001
+                pass
+            return _original(event)
+
+        wrapped._sugar_debounce_bypass = True  # type: ignore[attr-defined]
+        _internal.try_capture_follow_up = wrapped
+        self._follow_up_patch = (_internal, original)
+        logger.info(
+            f"[{PLUGIN_ID}] 已接管 follow-up 捕获点："
+            "防抖活跃时核心不再把连发消息截成独立回合"
+        )
+
+    async def terminate(self) -> None:
+        """卸载时把 follow-up 捕获点还原，别把补丁留给下一个实例。"""
+        patch = self._follow_up_patch
+        if not patch:
+            return
+        try:
+            module, original = patch
+            module.try_capture_follow_up = original
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"[{PLUGIN_ID}] 还原 follow-up 捕获点失败：{exc}")
+        self._follow_up_patch = None
 
     # ---------- 钩子 ----------
-
-    @filter.regex(r"^[\s\S]*$", priority=10000)
-    async def stamp_message_arrival(self, event: AstrMessageEvent) -> None:
-        """按到达顺序打序号，别让其它插件拖慢的先后顺序把话拼反"""
-        if self._enabled():
-            self._ensure_arrival_sequence(event)
-
-    @filter.regex(r"^[\s\S]*$", priority=-10000)
-    async def capture_incoming_message(self, event: AstrMessageEvent) -> None:
-        """在默认流程启动前先扣下这条消息"""
-        if self._is_early_llm_candidate(event):
-            await self._capture(event)
+    # 本插件不再用 @filter.regex 注册"匹配所有消息"的命令处理器。
+    # 之前的两个通配正则会命中每条消息，导致核心唤醒判定
+    # (is_wake / is_at_or_wake_command) 对每条消息都置 True，进而：
+    #   1) 群聊里每条消息都被当成"@了机器人/触发了唤醒词"，机器人对所有消息尝试回复；
+    #   2) 污染其它插件赖以分流的 is_wake 判定，造成兼容性问题；
+    #   3) capture_incoming_message 优先级 -10000，永远在 command 回合垫底且不
+    #      stop_event，其后的 event.clear_result() 会抹掉别的插件返回的回复。
+    # 捕获改为统一在 on_waiting_llm_request 阶段做（见 register_pipeline_task），
+    # 那里只会命中"确实要进 LLM"的消息，既能防抖又不污染唤醒判定。
 
     @filter.on_waiting_llm_request(priority=1000)
     async def register_pipeline_task(self, event: AstrMessageEvent) -> None:
-        if event.get_extra(self._extra_key("captured"), False):
-            key = event.get_extra(self._extra_key("key"), None)
-        else:
+        # 只在"确实要进 LLM"的消息上做防抖；不再用通配正则命令处理器，
+        # 以免污染核心唤醒判定与别的插件回复。
+        if not self._enabled() or not self._is_early_llm_candidate(event):
+            return
+        if not event.get_extra(self._extra_key("captured"), False):
             await self._capture(event)
-            key = event.get_extra(self._extra_key("key"), None)
+        key = event.get_extra(self._extra_key("key"), None)
 
         if not isinstance(key, str):
             return
@@ -154,6 +215,9 @@ class SugarDebouncePlugin(Star):
     async def _capture(self, event: AstrMessageEvent) -> None:
         if not self._enabled():
             return
+        # 尽早打到达序号：必须在首个 await（图片落地）之前确定，否则并发消息的
+        # 序号会因调度顺序错乱，合并后顺序对不上用户发送顺序。
+        self._ensure_arrival_sequence(event)
         text = self._real_text(self._message_text(event))
         components = self._components(event)
         # 引用回复默认参与合并：引用降级成文字说明，被引用的图片抽出来
@@ -182,7 +246,7 @@ class SugarDebouncePlugin(Star):
         max_messages = self._safe_int("max_messages", 8, minimum=0)
         max_chars = self._safe_int("max_chars", 4000, minimum=0)
         max_images = self._safe_int("max_images", 9, minimum=0)
-        sequence = self._ensure_arrival_sequence(event)
+        sequence = event.get_extra(self._extra_key("arrival_sequence"))
         buffered = BufferedMessage(
             sequence=sequence,
             text=text,
