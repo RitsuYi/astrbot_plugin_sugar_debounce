@@ -39,6 +39,16 @@
 3. 重载插件或重启 AstrBot。插件没有额外的 Python 第三方依赖，`requirements.txt` 为空；只需要 AstrBot 自身的运行环境。
 4. 在插件配置中确认「启用消息防抖」已开启（默认开启），然后向机器人连发两条普通消息，观察日志中是否出现 `合并第 N 条消息，已重置在途请求`，以及最终是否只有一条回复。
 
+### 本地 ZIP 安装与覆盖升级
+
+本 fork 发布独立的离线安装包 `astrbot_plugin_sugar_debounce-1.0.4.zip`（不提交到 Git，放在本仓库目录旁的 `E:\c++\` 下；下载后文件名可能带版本后缀）。包内只有一个顶层目录 `astrbot_plugin_sugar_debounce/`，包含运行插件所需的全部文件，不包含 `.git`、缓存或本地配置。
+
+1. 打开 AstrBot Web 管理面板，在插件管理的上传/本地安装入口选择这个 ZIP（不同版本界面的按钮文字可能不同，接口为 `/api/plugin/install-upload`）。AstrBot 会在服务端校验包内元数据及兼容版本范围，不需要手工解压。
+2. **全新安装**：上传后等待插件管理页显示 v1.0.4 且已启用，然后按上面的方法连发消息验证。
+3. **覆盖已有版本**：保持原插件的 `astrbot_plugin_sugar_debounce` 目录名，不要先卸载旧版，直接把新 ZIP 上传安装。AstrBot 4.30.5 会识别出同名已安装插件，先终止旧实例、备份旧代码，再用新包替换同目录代码并重新加载；不会因为旧版是原作者仓库安装的就新建第二个插件。
+4. 覆盖安装完成后确认插件详情显示 **v1.0.4**。AstrBot 4.30.5 的覆盖流程保留插件配置目录和 `plugin_data` 下的缓存/数据；本次已在隔离环境中用真实安装器验证从 v1.0.3 覆盖到 v1.0.4。仍建议升级前自行备份 AstrBot 的 `data` 目录，旧版 AstrBot 的安装器行为未做同等实测。
+5. 校验安装包（可选）：包旁的 `.sha256` 文件只包含 SHA-256 和文件名，可在 PowerShell 中用 `Get-FileHash -Algorithm SHA256 .\astrbot_plugin_sugar_debounce-1.0.4.zip` 对比。发布包是 `main` 某个已提交版本的源码快照，版本以包内 `metadata.yaml` 为准。
+
 **不要同时开启两个防抖/合并插件。** 例如本插件与 `astrbot_plugin_message_merger` 都会改写 `message_str` 并取消在途 pipeline，同时启用会互相干扰。
 
 ## 合并规则
@@ -163,6 +173,7 @@ AstrBot 的核心会在机器人回复期间把用户后续发来的消息收成
 - 发布代码改动时同步更新 `metadata.yaml`、`main.py` 的 `@register` 版本号和 `CHANGELOG.md`；README 中未实测的兼容范围不要标成「已验证」。
 - 本 fork 维护者提交时使用已关联到 [RitsuYi](https://github.com/RitsuYi) 的 GitHub 身份；原作者署名继续保留在 `metadata.yaml` 和 `LICENSE` 中。GitHub 的仓库 Contributors 是平台统计，更新可能滞后，单次提交是否归到账号以提交页的头像和账号链接为准。
 - 变更 AstrBot 核心兼容逻辑时，优先补充离线回归，至少覆盖旧签名转发、新签名透传、活跃 burst 让路与最终只交付一条回复。
+- 本地 ZIP 应从已提交的代码树导出，不要把 `.git`、`data/`、`data_fallback/`、`__pycache__/`、`*.log` 或任何配置/凭据打进发布包。覆盖安装验证至少包括：从旧版真实安装、ZIP 重装后版本与运行实例更新、旧版独有文件被移除、插件配置和 `plugin_data` 保留。
 
 ## 许可与致谢
 
