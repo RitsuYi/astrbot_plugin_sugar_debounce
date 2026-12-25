@@ -41,7 +41,7 @@
 
 ### 本地 ZIP 安装与覆盖升级
 
-本 fork 发布独立的离线安装包 `astrbot_plugin_sugar_debounce-1.0.4.zip`（不提交到 Git，放在本仓库目录旁的 `E:\c++\` 下；下载后文件名可能带版本后缀）。包内只有一个顶层目录 `astrbot_plugin_sugar_debounce/`，包含运行插件所需的全部文件，不包含 `.git`、缓存或本地配置。
+本 fork 提供独立的离线安装包 `astrbot_plugin_sugar_debounce-1.0.4.zip`，请从维护者提供的发布附件获取，不要使用来源不明的重打包文件；安装包不提交到 Git。包内只有一个顶层目录 `astrbot_plugin_sugar_debounce/`，包含运行插件所需的全部文件，不包含 `.git`、缓存或本地配置。
 
 1. 打开 AstrBot Web 管理面板，在插件管理的上传/本地安装入口选择这个 ZIP（不同版本界面的按钮文字可能不同，接口为 `/api/plugin/install-upload`）。AstrBot 会在服务端校验包内元数据及兼容版本范围，不需要手工解压。
 2. **全新安装**：上传后等待插件管理页显示 v1.0.4 且已启用，然后按上面的方法连发消息验证。
