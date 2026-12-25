@@ -2,6 +2,8 @@
 
 把用户没说完的话攒在一起再交给模型。**图片也算话。**
 
+> **v1.0.4 · AstrBot 4.30.5 兼容修复**：修复新版运行时传入 `(event, active_turn)` 时插件误把 `active_turn` 当成原函数调用而报 `TypeError: 'NoneType' object is not callable` 的问题。同时保留 4.29.x 的单参数调用兼容；本次已验证 AstrBot 4.30.5，旧版仅核对接口签名、未做同等端到端实测。
+
 ## 解决什么
 
 以前用户发一张图 → 机器人回一次；再补一句"这猫好丑" → 机器人又回一次。两段回复各说各的，前言不搭后语。
@@ -47,7 +49,10 @@
 | `max_images` | 9 | 一次最多几张图，0 = 不限 |
 | `max_chars` | 4000 | 合并文本上限，0 = 不限 |
 | `image_only_prompt` | 看看这个 | 只发图不打字时的提示词 |
+| `ignore_prefixes_enabled` | on | 是否启用命令前缀放行；关闭后即使以 `/`、`!` 开头也会尝试合并 |
 | `ignore_prefixes` | `/` `!` | 这些开头的消息不合并，直接放行 |
+| `required_prefixes_enabled` | off | 群聊仅合并带指定前缀或 @ 机器人的消息；私聊不受影响 |
+| `required_prefixes` | 空 | 群聊允许合并的前缀列表 |
 
 ## 不会合并的情况
 
@@ -55,12 +60,18 @@
 - 上一轮已经开始调工具且 `merge_after_tool` 关闭
 - 上一轮是流式输出且已开流
 - 超过 `max_messages` / `max_images` / `max_chars`
-- 消息以命令前缀开头
+- 消息以命令前缀开头（且 `ignore_prefixes_enabled` 开启）
 - 消息里含 `Record`、`Forward` 等不适合并入的组件（`Reply` 由 `merge_reply` 控制）
 
 ## 与核心 follow-up 机制的关系
 
-AstrBot v4.29+ 的核心会在机器人回复期间把用户连发的消息截成「追加回合」，绕过本插件。本插件的正则捕获先于核心 follow-up 执行，且取消在途请求时会打上 `agent_stop_requested` 标记让核心让路，因此合并窗口内的消息不会被抢走；但如果回复已经开流/发出，后续消息会被核心按追加回合处理，这是预期行为，不是 bug。
+AstrBot v4.29+ 的核心会在机器人回复期间把用户连发的消息收成 follow-up（追加输入），绕过本插件的防抖。本插件不再用通配正则命令处理器捕获消息，而是通过 `on_waiting_llm_request` 钩子配合对核心 `try_capture_follow_up` 的兼容包装，在仍有活跃防抖 burst 时让核心先让路，其余情况原样转发给核心。
+
+- **AstrBot 4.30.5**：核心先查当前活跃回合，再调用 `try_capture_follow_up(event, active_turn)`。修复后的插件透传 `active_turn` 和返回值；没有活跃防抖时，核心的 follow-up / steering 仍照常工作。
+- **AstrBot 4.29.x**：捕获函数只有一个 `event` 参数；插件同样兼容。`agent_stop_requested` 仍用于停止旧事件上的在途请求，并兼容旧版核心的让路判断。
+- 如果回复已经开流或发出，后续消息仍按核心的正常流程处理，不会强行并入已经交付的回复。这是预期行为，不是 bug。
+
+该捕获点是 AstrBot 的内部接口，不是公开插件扩展点；后续 AstrBot 版本若再次改动它，可能需要继续适配。两个防抖/合并插件不要同时开启，否则会互相改写 `message_str` 并取消对方的 pipeline。
 
 ## 和 astrbot_plugin_message_merger 的关系
 

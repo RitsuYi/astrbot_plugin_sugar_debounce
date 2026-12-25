@@ -1,5 +1,12 @@
 # 更新日志
 
+## v1.0.4 (2026-12-25)
+
+### 修复
+
+- **AstrBot 4.30.5 报 `TypeError: 'NoneType' object is not callable`**：4.30.x 的新 Agent 运行时调用 `try_capture_follow_up(event, active)`，插件旧包装器的第二个位置参数 `_original=original` 被 `active` 覆盖，转调时实际执行了 `None(event)`。现在用闭包保留原函数，`*args, **kwargs` 原样转发并原样返回捕获对象：4.29.x 的单参调用和 4.30.x 的 `(event, active_turn)` 都兼容，无活跃防抖 burst 时核心仍能正常捕获 follow-up。
+- 同步 README 的 follow-up 说明与注册版本号；元数据仓库地址指向修复 fork，版本号升级到 `1.0.4`。
+
 ## v1.0.3 (2026-11-10)
 
 主题是**让防抖真正跑赢核心的 follow-up 捕获**，并顺手把两个污染源收掉。

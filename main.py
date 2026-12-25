@@ -48,7 +48,7 @@ class Burst:
     updated_at: float = field(default_factory=time.monotonic)
 
 
-@register(PLUGIN_ID, "sugarcane", "图文混发只回一次", "1.0.0")
+@register(PLUGIN_ID, "sugarcane", "图文混发只回一次", "1.0.4")
 class SugarDebouncePlugin(Star):
     """把没说完的话攒起来再交给模型，图片也跟着一起攒。"""
 
@@ -65,17 +65,15 @@ class SugarDebouncePlugin(Star):
     def _install_follow_up_bypass(self) -> None:
         """让核心的 follow-up 捕获在有活跃防抖 burst 时让路。
 
-        核心在 agent_sub_stages/internal.py:203 先 try_capture_follow_up(event)，
-        到 :226 才调 on_waiting_llm_request —— 本插件挂在后者，天然慢一步。
-        上一轮还在跑的时候，用户连发的新消息先被核心收成 follow-up 独立回合，
-        防抖连看都看不到（日志表现是一串 Captured follow-up message、一条
-        「合并」都不打、回复一条条各回各的）。
+        核心先尝试捕获 follow-up，之后才触发 on_waiting_llm_request，本插件挂在
+        后者，天然慢一步。这里包住 internal 模块里的函数引用：防抖还攥着这条
+        会话、且确实还有在途任务时返回 None，其余情况原样转调。
 
-        核心只认 runner_event 上的 agent_stop_requested 才肯让路，而那个标记
-        又要防抖先捕获到消息才打 —— 鸡生蛋。所以这里直接包住 internal 模块里的
-        函数引用：防抖还攥着这条会话、且确实还有在途任务时返回 None，其余情况
-        原样转调。核心没暴露这个扩展点，这是唯一能跑赢它的位置。
-        导入失败（版本不符）就静默退回原行为，不影响插件其它功能。
+        核心没有暴露这个扩展点。4.29.x 的原函数只接收 event；4.30.x 的新运行时
+        改为接收 (event, active_turn=None) 并让 turn.steer() 接管追加输入。
+        包装器必须保留原函数、透传全部参数并原样返回捕获对象，否则要么在位置
+        参数覆盖默认值时崩溃，要么静默丢弃 active_turn、关闭核心的 follow-up。
+        导入失败或捕获点不存在就退回原行为，不影响插件其它功能。
         """
         try:
             from astrbot.core.pipeline.process_stage.method.agent_sub_stages import (
@@ -89,7 +87,7 @@ class SugarDebouncePlugin(Star):
             return
         plugin = self
 
-        def wrapped(event, _original=original):
+        def wrapped(event, *args, **kwargs):
             try:
                 key = plugin._conversation_key(event)
                 burst = plugin._bursts.get(key) if key else None
@@ -100,7 +98,9 @@ class SugarDebouncePlugin(Star):
                         return None
             except Exception:  # noqa: BLE001
                 pass
-            return _original(event)
+            # 核心签名会变：旧版只传 event，新版会传 (event, active_turn)。
+            # original 不放进可被位置参数覆盖的默认参数，参数原样透传。
+            return original(event, *args, **kwargs)
 
         wrapped._sugar_debounce_bypass = True  # type: ignore[attr-defined]
         _internal.try_capture_follow_up = wrapped
@@ -278,9 +278,8 @@ class SugarDebouncePlugin(Star):
                 previous_task = burst.pipeline_task
                 burst.pipeline_task = None
                 if previous_task is not None and not previous_task.done():
-                    # 核心 follow_up 会检查 runner 事件上的这个标记；
-                    # 取消在途请求时打上它，避免刚取消的 run 在 runner
-                    # 尚未注销的竞态窗口里把本条消息抢成 follow-up 单独回。
+                    # 通知核心停止旧事件上的在途执行，并兼容仍读取该标记的旧版
+                    # follow-up 守卫。新版核心对新来消息的捕获由包装器返回 None 让路。
                     previous.set_extra("agent_stop_requested", True)
                     previous_task.cancel()
                 logger.info(
